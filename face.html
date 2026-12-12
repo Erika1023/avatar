@@ -111,7 +111,7 @@ h1{font-size:clamp(24px,5.4vw,34px);line-height:1.1;margin:0 0 6px;text-wrap:bal
     </div>
     <div class="row">
       <h2>調整</h2>
-      <button class="chip" id="bAng" aria-pressed="true">大角度換側面圖</button>
+      <button class="chip" id="bAng" aria-pressed="false">大角度換側面圖（實驗）</button>
       <button class="chip" id="bDbg" aria-pressed="true">顯示偵測數值</button>
       <label class="sens">表情靈敏度 <input type="range" id="sens" min="0.6" max="1.6" step="0.05" value="1"><output id="sensV">1.00</output></label>
     </div>
@@ -214,7 +214,7 @@ const tilt = { on: false, t: -9, yaw: 0, pitch: 0, roll: 0, base: null, got: fal
 const cam = { on: false, t: -9, yaw: 0, pitch: 0, roll: 0, eyeL: 1, eyeR: 1, jaw: 0, bu: 0, bd: 0, gx: 0, gy: 0, base: null, acc: [], lm: null, vt: -1, busy: false };
 const mic = { on: false, an: null, buf: null, lv: 0 };
 const aud = { el: null, node: null, an: null, buf: null, lv: 0 };
-let expr = 'auto', mexpr = 'auto', poke = -9, angOn = true, dbgOn = true, sens = 1, lastDbg = 0;
+let expr = 'auto', mexpr = 'auto', poke = -9, angOn = false, dbgOn = true, sens = 1, lastDbg = 0;
 const OA = {}; OVL.concat(ANG).forEach(n => OA[n] = 0);
 let angCur = null;
 let _x = 0;
@@ -572,6 +572,8 @@ function frame() {
   requestAnimationFrame(frame);
 }
 
+// how far each layer sits in front of (+) or behind (-) the face surface
+const DEPTH = n => n.startsWith('ang_') ? 0 : n.startsWith('ear') ? -1.1 : n === 'head' ? 0 : n.startsWith('brow') ? 1.15 : (n.startsWith('eye') || n.startsWith('crease')) ? 0.9 : (n.startsWith('mouth') || n.startsWith('m_')) ? 1.05 : n.startsWith('face_') ? 0.95 : 0;
 function layerParams(L, ctx) {
   const n = L.n, { yaw, pit } = ctx;
   const o = { a: 1, piv: [0, 0], scl: [1, 1], off: [0, 0], lid: 0, lidT: 0, side: null, mask: 0 };
@@ -594,6 +596,7 @@ function layerParams(L, ctx) {
   else if (n === 'mouth_a') { o.a = 1 - ctx.mb; }
   else if (n === 'mouth_b') { o.a = ctx.mb; o.piv = [1023, 1140]; o.scl = [0.75 + 0.3 * P.mouth, 0.35 + 0.8 * P.mouth]; }
   else if (n in OA) { o.a = OA[n]; }
+  const dp = DEPTH(n); if (dp) { o.off = [o.off[0] + yaw * 34 * dp, o.off[1] - pit * 26 * dp]; }
   if (n.startsWith('eye') || n.startsWith('brow') || n.startsWith('crease')) o.a *= 1 - ctx.faceA;
   if (n.startsWith('mouth_')) o.a *= (1 - ctx.faceA) * (1 - ctx.mouthA);
   if (HEAD.has(n) && !n.startsWith('ang_')) o.a *= 1 - ctx.angA;
