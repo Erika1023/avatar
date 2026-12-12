@@ -40,7 +40,7 @@ h1{font-size:clamp(24px,5.4vw,34px);line-height:1.1;margin:0 0 6px;text-wrap:bal
   <div class="stage" id="stage" aria-label="互動頭像，點一下會有反應">
     <canvas id="cv"></canvas>
     <div class="load" id="load">載入中…</div>
-    <div class="tag" id="tag"></div>
+    <div class="tag" id="exTag"></div>
     <video id="vid" playsinline muted></video>
   </div>
 
@@ -115,7 +115,7 @@ h1{font-size:clamp(24px,5.4vw,34px);line-height:1.1;margin:0 0 6px;text-wrap:bal
       <button class="chip" id="bDbg" aria-pressed="true">顯示偵測數值</button>
       <label class="sens">表情靈敏度 <input type="range" id="sens" min="0.6" max="1.6" step="0.05" value="1"><output id="sensV">1.00</output></label>
     </div>
-    <p class="dbg" id="dbg" aria-live="off"></p>
+    <p class="dbg" id="dbgOut" aria-live="off"></p>
     <p class="msg" id="msg" aria-live="polite"></p>
     <div class="notes"><p>鏡頭和麥克風的資料只在你的瀏覽器裡處理，不會上傳。第一次開鏡頭要從網路下載臉部追蹤模型，會花幾秒。</p><p>電腦請用 Chrome 或 Edge 直接打開這個檔案。手機要把檔案放到 https 網站（例如 GitHub Pages）再打開，鏡頭、麥克風和傾斜才會開放；iPhone 第一次用傾斜會跳出權限詢問。</p><p>開鏡頭後先「面無表情」正對畫面一秒讓它校正（表情也以這一秒當基準）；角度或表情跑掉時按「重新校正」。</p><p>電腦沒有鏡頭時：電腦按「在電腦上：接收手機」，手機掃畫面上的 QR 碼（或輸入代碼）後按「開鏡頭並連線」。手機負責追蹤，電腦只收到動作數字，不會收到影像。兩邊都要連網路，不必在同一個 Wi-Fi。</p></div>
   </section>
@@ -135,6 +135,8 @@ for (const k in EYE) { EYE[k].LT32 = new Float32Array(EYE[k].LT); EYE[k].BT32 = 
 const $ = s => document.querySelector(s);
 const stage = $('#stage'), cv = $('#cv'), msg = $('#msg'), vid = $('#vid');
 const say = t => { msg.textContent = t; };
+addEventListener('error', e => say('程式錯誤：' + (e.message || e.error)));
+addEventListener('unhandledrejection', e => say('程式錯誤：' + (e.reason && e.reason.message ? e.reason.message : e.reason)));
 const clamp = (v, a = -1, b = 1) => Math.max(a, Math.min(b, v));
 const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -351,8 +353,11 @@ async function camStart() {
       const v = await import(VISION + '/vision_bundle.mjs');
       const fs = await v.FilesetResolver.forVisionTasks(VISION + '/wasm');
       const opt = d => ({ baseOptions: { modelAssetPath: MODEL, delegate: d }, runningMode: 'VIDEO', numFaces: 1, outputFaceBlendshapes: true });
-      try { cam.lm = await v.FaceLandmarker.createFromOptions(fs, opt('GPU')); }
-      catch (_) { cam.lm = await v.FaceLandmarker.createFromOptions(fs, opt('CPU')); }
+      // iPhone/iPad: the GPU delegate is unreliable in Safari, so use CPU there
+      const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      if (IOS) cam.lm = await v.FaceLandmarker.createFromOptions(fs, opt('CPU'));
+      else { try { cam.lm = await v.FaceLandmarker.createFromOptions(fs, opt('GPU')); }
+      catch (_) { cam.lm = await v.FaceLandmarker.createFromOptions(fs, opt('CPU')); } }
     }
     cam.base = null; cam.acc = []; cam.on = true; updCal();
     say('請正對鏡頭一秒鐘，正在校正…');
@@ -368,8 +373,10 @@ $('#bCal').addEventListener('click', () => { cam.base = null; cam.acc = []; cam.
 function camStep(now) {
   if (!cam.on || !cam.lm || vid.readyState < 2 || vid.currentTime === cam.vt) return;
   cam.vt = vid.currentTime;
-  let r; try { r = cam.lm.detectForVideo(vid, performance.now()); } catch (_) { return; }
-  const f = r.faceLandmarks && r.faceLandmarks[0]; if (!f) return;
+  let r; try { r = cam.lm.detectForVideo(vid, performance.now()); cam.err = 0; } catch (e) { if (++cam.err === 20) say('臉部追蹤執行失敗：' + (e && e.message ? e.message : e)); return; }
+  const f = r.faceLandmarks && r.faceLandmarks[0];
+  if (!f) { if (!cam.seen) cam.seen = now; if (now - cam.seen > 3 && !cam.warned) { cam.warned = true; say('鏡頭有畫面，但找不到臉：請讓整張臉進入畫面、光線亮一點。'); } return; }
+  cam.seen = now; if (cam.warned) { cam.warned = false; say(cam.base ? '追蹤中。' : '請正對鏡頭一秒鐘，正在校正…'); }
   const roll = Math.atan2(f[263].y - f[33].y, f[263].x - f[33].x);
   const yr = (f[1].x - f[234].x) / ((f[454].x - f[234].x) || 1e-3);
   const pr = (f[1].y - f[10].y) / ((f[152].y - f[10].y) || 1e-3);
@@ -409,7 +416,7 @@ function exButtons(box, list, get, set) {
 const syncF = exButtons($('#exs'), FACES, () => expr, k => { expr = k; if (k !== 'auto' && k !== 'normal') { mexpr = 'auto'; syncM(); } });
 const syncM = exButtons($('#mxs'), MOUTHS, () => mexpr, k => { mexpr = k; if (k !== 'auto' && expr !== 'auto') { expr = 'normal'; syncF(); } });
 $('#bAng').addEventListener('click', () => { angOn = !angOn; press($('#bAng'), angOn); });
-$('#bDbg').addEventListener('click', () => { dbgOn = !dbgOn; press($('#bDbg'), dbgOn); $('#dbg').hidden = !dbgOn; });
+$('#bDbg').addEventListener('click', () => { dbgOn = !dbgOn; press($('#bDbg'), dbgOn); $('#dbgOut').hidden = !dbgOn; });
 $('#sens').addEventListener('input', e => { sens = +e.target.value; $('#sensV').textContent = sens.toFixed(2); });
 
 // ---------- phone as the camera: phone tracks, computer shows ----------
@@ -548,11 +555,11 @@ function frame() {
   const fk = ease(16, dt);
   for (const n of OVL) { const tgt = (n === 'face_' + fT || n === mT) ? 1 : 0; OA[n] += (tgt - OA[n]) * fk; }
   for (const n of ANG) { const tgt = n === aT ? 1 : 0; OA[n] += (tgt - OA[n]) * ease(12, dt); }
-  $('#tag').textContent = (fT ? FNAME[fT] : mT ? MNAME[mT] : '') + (aT ? (fT || mT ? '・' : '') + { ang_left: '轉左', ang_right: '轉右', ang_up: '仰頭', ang_down: '低頭' }[aT] : '');
-  $('#tag').classList.toggle('on', !!(fT || mT || aT));
+  $('#exTag').textContent = (fT ? FNAME[fT] : mT ? MNAME[mT] : '') + (aT ? (fT || mT ? '・' : '') + { ang_left: '轉左', ang_right: '轉右', ang_up: '仰頭', ang_down: '低頭' }[aT] : '');
+  $('#exTag').classList.toggle('on', !!(fT || mT || aT));
   if (dbgOn && now - lastDbg > 0.15) {
     lastDbg = now; const v = cam.v, f2 = x => (x || 0).toFixed(2);
-    $('#dbg').textContent = camLive && v ? '笑 ' + f2(v.sm) + '  張嘴 ' + f2(v.jaw) + '  嘟嘴 ' + f2(v.pk) + '  閉眼 ' + f2(v.bl) + '  瞇眼 ' + f2(v.sq) + '\n皺眉 ' + f2(v.bd) + '  眉心上揚 ' + f2(v.bi) + '  挑眉 ' + f2(v.bo) + '  瞪眼 ' + f2(v.wd) + '  嘴角下垂 ' + f2(v.fr) + '\n轉頭 ' + f2(P.yaw) + '  抬頭 ' + f2(P.pitch) + '  → ' + (cam.fx ? FNAME[cam.fx] : cam.mx ? MNAME[cam.mx] : '平常')
+    $('#dbgOut').textContent = camLive && v ? '笑 ' + f2(v.sm) + '  張嘴 ' + f2(v.jaw) + '  嘟嘴 ' + f2(v.pk) + '  閉眼 ' + f2(v.bl) + '  瞇眼 ' + f2(v.sq) + '\n皺眉 ' + f2(v.bd) + '  眉心上揚 ' + f2(v.bi) + '  挑眉 ' + f2(v.bo) + '  瞪眼 ' + f2(v.wd) + '  嘴角下垂 ' + f2(v.fr) + '\n轉頭 ' + f2(P.yaw) + '  抬頭 ' + f2(P.pitch) + '  → ' + (cam.fx ? FNAME[cam.fx] : cam.mx ? MNAME[cam.mx] : '平常')
       : remoteLive ? '由手機傳來：' + (remote.fx ? FNAME[remote.fx] : remote.mx ? MNAME[remote.mx] : '平常') : '開鏡頭後這裡會顯示偵測數值（0～1），方便調整靈敏度。';
   }
   if (link.role === 'send' && link.conn && link.conn.open && camLive && now - link.last > 0.033) {
